@@ -5,6 +5,7 @@ import { useSerialNumberStore } from "@/stores/serialNumber"
 import { CoalescingMutex } from "@/utils/mutex"
 import { logger } from "@/utils/logger"
 import { roundCurrency } from "@/utils/currency"
+import { isParkingItem, parkingCardDescription } from "@/utils/parking"
 
 const log = logger.create("Invoice")
 
@@ -716,6 +717,9 @@ export function useInvoice() {
 				discount_amount: roundCurrency(item.discount_amount || 0),
 				pricing_rules: stringifyPricingRules(item.pricing_rules),
 				...(item.is_free_item ? { is_free_item: 1 } : {}),
+				...(isParkingItem(item) && item.parking_card_no
+					? { description: parkingCardDescription(item.parking_card_no) }
+					: {}),
 			})
 
 			// If offline calculation yielded free_qty, explicitly separate it for the backend

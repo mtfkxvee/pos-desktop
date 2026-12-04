@@ -71,6 +71,19 @@
 												</div>
 											</div>
 
+											<!-- Parking card number (parking items only) — printed on the parking slip -->
+											<div v-if="isParking">
+												<label class="block text-sm font-medium text-gray-700 mb-2 text-start">{{ __('No. Kartu Parkir') }}</label>
+												<input
+													ref="parkingCardInput"
+													v-model="localParkingCard"
+													type="text"
+													:placeholder="__('Masukkan nomor kartu parkir')"
+													class="w-full h-9 border border-gray-300 rounded-lg px-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+													@keydown.enter.prevent="hasStock && !isCheckingStock && updateItem()"
+												/>
+											</div>
+
 											<!-- Two Column Layout for Quantity, UOM, Rate, Warehouse -->
 											<div class="grid grid-cols-2 gap-4">
 												<!-- Left Column: Quantity and Rate -->
@@ -283,8 +296,9 @@ import {
 	getCurrencySymbol,
 	roundCurrency,
 } from "@/utils/currency"
+import { isParkingItem } from "@/utils/parking"
 import { Button, FeatherIcon } from "frappe-ui"
-import { computed, ref, watch } from "vue"
+import { computed, nextTick, ref, watch } from "vue"
 import SelectInput from "@/components/common/SelectInput.vue"
 
 const { showSuccess, showError, showWarning } = useToast()
@@ -322,10 +336,22 @@ const isCheckingStock = ref(false)
 const localSerials = ref([]) // List of serial numbers for this item
 const removedSerials = ref([]) // Track serials removed during this edit session
 const originalSerials = ref([]) // Original serials when dialog opened
+const localParkingCard = ref("")
+const parkingCardInput = ref(null)
 
 const show = computed({
 	get: () => props.modelValue,
 	set: (val) => emit("update:modelValue", val),
+})
+
+const isParking = computed(() => isParkingItem(localItem.value))
+
+// Parking items open straight onto the card number field, the one thing the
+// cashier comes here to fill in.
+watch(show, async (open) => {
+	if (!open || !isParking.value) return
+	await nextTick()
+	parkingCardInput.value?.focus()
 })
 
 const availableUoms = computed(() => {
@@ -382,6 +408,7 @@ watch(
 			localRate.value = newItem.rate || 0
 			localWarehouse.value =
 				newItem.warehouse || props.warehouses[0]?.name || ""
+			localParkingCard.value = newItem.parking_card_no || ""
 
 			// Initialize serial numbers
 			if (newItem.has_serial_no && newItem.serial_no) {
@@ -619,6 +646,7 @@ function updateItem() {
 			discountType.value === "percentage" ? discountValue.value : 0,
 		discount_amount: discountType.value === "amount" ? discountValue.value : 0,
 	}
+	if (isParking.value) updatedItem.parking_card_no = localParkingCard.value.trim()
 
 	// Update serial numbers if item has serials
 	if (localItem.value.has_serial_no) {

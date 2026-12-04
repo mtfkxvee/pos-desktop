@@ -246,6 +246,23 @@ function shortTime(t) {
  * pos_profile (server/routes/print.js), not a single global address.
  */
 async function printReceipt(invoiceData, companyAddress, config) {
+  // A sale with parking items also gets a parking slip, sent as its own print
+  // job after the receipt (the auto-cutter cuts each job cleanly; one combined
+  // job came out with the slip half cut). A sale of nothing but parking gets
+  // only the slip.
+  const parkingItems = invoiceData.is_return
+    ? []
+    : (invoiceData.items || []).filter((i) => PARKING_ITEM_CODES.has(i.item_code));
+  const onlyParking = parkingItems.length > 0 && parkingItems.length === (invoiceData.items || []).length;
+
+  if (!onlyParking) await sendBuffer(buildReceiptBuffer(invoiceData, companyAddress, config), config);
+  if (parkingItems.length) {
+    await sendBuffer(buildParkingSlipBuffer(invoiceData, parkingItems, companyAddress, config, onlyParking), config);
+  }
+  return { success: true };
+}
+
+function buildReceiptBuffer(invoiceData, companyAddress, config) {
   const printer = buildPrinter(config.paperSize);
 
   // Kick first so the drawer is already open while the receipt prints.
@@ -354,10 +371,7 @@ async function printReceipt(invoiceData, companyAddress, config) {
   printer.println("Terima kasih, sampai jumpa lagi.");
   printer.cut();
 
-  appendParkingSlip(printer, invoiceData, companyAddress);
-
-  await sendBuffer(printer.getBuffer(), config);
-  return { success: true };
+  return printer.getBuffer();
 }
 
 // The only items in ERP that are parking fees (checked against the live Item
@@ -374,15 +388,24 @@ function slashDate(d) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : String(d || "");
 }
 
+// The parking card number the cashier typed in (renderer/src/utils/parking.js
+// writes it into the item's description as "No. Kartu: <no>", which is also
+// what a reprint gets back from ERP). Description is a Text Editor field, so
+// tags are stripped first.
+function parkingCardNo(item) {
+  const text = String(item.description || "").replace(/<[^>]*>/g, " ");
+  const m = /No\. Kartu:\s*([^\n]+?)\s*$/m.exec(text);
+  return m ? m[1].trim() : "";
+}
+
 /**
- * "BUKTI BAYAR PARKIR": a separate slip, cut off below the receipt, that the
- * customer hands to the parking attendant on the way out. Printed only when
- * the invoice has a parking item, and never for a return.
+ * "BUKTI BAYAR PARKIR": the slip the customer hands to the parking attendant
+ * on the way out. When the sale is only parking it is the sole print, so it
+ * carries the cash drawer kick and the change.
  */
-function appendParkingSlip(printer, invoiceData, companyAddress) {
-  if (invoiceData.is_return) return;
-  const parkingItems = (invoiceData.items || []).filter((i) => PARKING_ITEM_CODES.has(i.item_code));
-  if (!parkingItems.length) return;
+function buildParkingSlipBuffer(invoiceData, parkingItems, companyAddress, config, onlyParking) {
+  const printer = buildPrinter(config.paperSize);
+  if (onlyParking && config.cashDrawer) printer.append(CASH_DRAWER_KICK);
 
   printer.alignCenter();
   printer.bold(true);
@@ -401,6 +424,21 @@ function appendParkingSlip(printer, invoiceData, companyAddress) {
   printer.println(`Kasir    : ${String(invoiceData.owner || "").split("@")[0]}`);
   printer.drawLine();
 
+  // Card number printed huge (3x) so the attendant can read it at a glance.
+  // At 3x a 58mm line fits ~10 characters; longer numbers just wrap.
+  const cards = [...new Set(parkingItems.map(parkingCardNo).filter(Boolean))];
+  if (cards.length) {
+    printer.alignCenter();
+    printer.println("No. Kartu");
+    printer.bold(true);
+    printer.setTextSize(2, 2);
+    for (const card of cards) printer.println(card);
+    printer.setTextNormal();
+    printer.bold(false);
+    printer.alignLeft();
+    printer.drawLine();
+  }
+
   let total = 0;
   for (const item of parkingItems) {
     const qty = item.qty ?? item.quantity ?? 0;
@@ -417,8 +455,14 @@ function appendParkingSlip(printer, invoiceData, companyAddress) {
   printer.bold(true);
   printer.leftRight("TOTAL", rp(total));
   printer.bold(false);
-  const modes = [...new Set((invoiceData.payments || []).filter((p) => Number(p.amount)).map((p) => p.mode_of_payment))];
-  if (modes.length) printer.leftRight(modes.join("/"), num(total));
+  const payments = (invoiceData.payments || []).filter((p) => Number(p.amount));
+  if (onlyParking) {
+    for (const p of payments) printer.leftRight(p.mode_of_payment, num(p.amount));
+    if (invoiceData.change_amount > 0) printer.leftRight("Kembali", num(invoiceData.change_amount));
+  } else {
+    const modes = [...new Set(payments.map((p) => p.mode_of_payment))];
+    if (modes.length) printer.leftRight(modes.join("/"), num(total));
+  }
   printer.drawLine();
 
   printer.alignCenter();
@@ -429,6 +473,8 @@ function appendParkingSlip(printer, invoiceData, companyAddress) {
   printer.println("Berlaku 1 kali, hari ini saja");
   printer.println("Terima kasih");
   printer.cut();
+
+  return printer.getBuffer();
 }
 
 // "dd-mm-yyyy hh:mm", the closing report's date style.

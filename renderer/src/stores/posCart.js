@@ -2299,6 +2299,8 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			}
 			if (updates.serial_no !== undefined)
 				cartItem.serial_no = updates.serial_no
+			if (updates.parking_card_no !== undefined)
+				cartItem.parking_card_no = updates.parking_card_no
 
 			recalculateItem(cartItem)
 			rebuildIncrementalCache()
