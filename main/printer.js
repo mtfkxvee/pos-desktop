@@ -295,19 +295,34 @@ function buildReceiptBuffer(invoiceData, companyAddress, config) {
   // price_list_rate already includes any Pricing Rule margin (the cart raises
   // it), so the receipt shows the raised price as the price — the margin is
   // never printed as its own line. A discount is printed under the item.
+  // The totals section mirrors the cashier's payment screen: Total (items
+  // before any discount, the screen's "Subtotal"), then Diskon Item and
+  // Diskon Faktur, then Pembulatan. Summed here from the lines — the cart's
+  // print data has no `total`, and ERPNext's `total` is after item discounts.
+  let grossTotal = 0;
+  let itemDiscountTotal = 0;
   for (const item of invoiceData.items || []) {
     const qty = item.qty ?? item.quantity ?? 0;
+    printer.println(item.item_name || item.item_code);
+    // A promo's free item (buy X get Y) is already priced at 0; its
+    // discount_amount is just what the item would have cost, so printing it
+    // as a discount would take it off a second time.
+    if (item.is_free_item) {
+      printer.leftRight(`${qty} x GRATIS`, "0");
+      continue;
+    }
     const rate = item.price_list_rate ?? item.rate ?? 0;
     const baseAmount = Math.trunc(qty * rate);
-    printer.println(item.item_name || item.item_code);
-    const qtyDisplay = Number.isInteger(qty) ? qty : qty;
-    printer.leftRight(`${qtyDisplay} x ${num(rate)}`, num(baseAmount));
+    printer.leftRight(`${qty} x ${num(rate)}`, num(baseAmount));
     // discount_amount is the LINE total here (the cart's format). A doc
     // fetched from ERPNext carries it per unit — printInvoiceByName converts
     // it before it gets here.
-    if (item.discount_amount > 0) {
-      printer.leftRight("  Diskon", `-${num(item.discount_amount)}`);
+    const lineDiscount = item.discount_amount > 0 ? Number(item.discount_amount) : 0;
+    if (lineDiscount) {
+      printer.leftRight("  Diskon", `-${num(lineDiscount)}`);
     }
+    grossTotal += baseAmount;
+    itemDiscountTotal += lineDiscount;
     if (item.serial_no) {
       printer.println(`S/N: ${String(item.serial_no).replace(/\n/g, ", ")}`);
     }
@@ -315,14 +330,29 @@ function buildReceiptBuffer(invoiceData, companyAddress, config) {
   printer.drawLine();
 
   // ── Totals ──
-  printer.leftRight("Total", num(invoiceData.total ?? invoiceData.grand_total));
+  printer.leftRight("Subtotal", num(grossTotal));
+  if (itemDiscountTotal) printer.leftRight("Diskon Item", `-${num(itemDiscountTotal)}`);
+  let extraTax = 0;
   for (const tax of invoiceData.taxes || []) {
     if (tax.included_in_print_rate) continue;
     const desc = tax.description || "Pajak";
     const label = desc.includes("%") ? desc : `${desc}@${tax.rate}%`;
     printer.leftRight(label, num(tax.tax_amount));
+    extraTax += Number(tax.tax_amount) || 0;
   }
-  if (invoiceData.discount_amount) printer.leftRight("Diskon", `-${num(invoiceData.discount_amount)}`);
+  // The cashier's screen rounds the discounted total to 100 ("Pembulatan").
+  // The receipt has no rounding line: it is folded into Diskon Faktur, the
+  // way ERP stores it (e.g. 754 off, rounded up +50 → Diskon Faktur 704).
+  // The cart's print data has the discount before rounding and the grand
+  // total after it; a doc from ERP has it folded already (gap 0). Rounding is
+  // always under 100 — a bigger gap is something else and is left alone.
+  // (Points redeemed don't lower grand_total — they are paid like a payment.)
+  const discount = Number(invoiceData.discount_amount || 0);
+  const rounding = Math.round(Number(invoiceData.grand_total || 0) - (grossTotal - itemDiscountTotal + extraTax - discount));
+  const invoiceDiscount = Math.abs(rounding) < 100 ? discount - rounding : discount;
+  if (invoiceDiscount) {
+    printer.leftRight("Diskon Faktur", `${invoiceDiscount > 0 ? "-" : "+"}${num(Math.abs(invoiceDiscount))}`);
+  }
   if (invoiceData.loyalty_amount) printer.leftRight("Tukar Poin", `-${num(invoiceData.loyalty_amount)}`);
 
   printer.bold(true);

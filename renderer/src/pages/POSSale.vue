@@ -3236,7 +3236,13 @@ async function handleRetryOfflineInvoice(invoiceId) {
 
 async function handlePrintOfflineInvoice(invoiceData) {
 	try {
-		await printInvoiceCustom(invoiceData, getPaperSize() === "80mm" ? "80 PRINTER" : "58 PRINTER");
+		// The queued copy has no owner (ERP sets it on sync), so the receipt's
+		// "Ksr:" came out blank. One account per device: the logged-in cashier
+		// is who rang it up.
+		await printInvoiceCustom(
+			{ ...invoiceData, owner: invoiceData.owner || userName.value },
+			getPaperSize() === "80mm" ? "80 PRINTER" : "58 PRINTER",
+		);
 	} catch (error) {
 		log.error("Error printing offline invoice:", error);
 		showError(error.message || __("Gagal mencetak invoice"));
