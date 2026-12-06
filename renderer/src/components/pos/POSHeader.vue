@@ -325,10 +325,10 @@ import UserMenu from "@/components/common/UserMenu.vue"
 import LanguageSwitcher from "@/components/common/LanguageSwitcher.vue"
 import { DEFAULT_LOCALE } from "@/utils/currency"
 import { ref } from "vue"
-import { version } from "../../../package.json"
 
 const showCacheTooltip = ref(false)
-const appVersion = version
+// Set from the root package.json at build time (renderer/vite.config.js).
+const appVersion = __APP_VERSION__
 
 
 

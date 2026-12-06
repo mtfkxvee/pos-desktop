@@ -1242,7 +1242,8 @@ const versionCheck = useVersionCheck();
 const log = logger.create("POSSale");
 
 // App version
-const appVersion = "2.0.21";
+// Set from the root package.json at build time (renderer/vite.config.js).
+const appVersion = __APP_VERSION__;
 
 // User data composable
 const { userName, userImage } = useUserData();

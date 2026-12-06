@@ -2,6 +2,12 @@ import path from "node:path";
 import vue from "@vitejs/plugin-vue";
 import Icons from "unplugin-icons/vite";
 import { defineConfig } from "vite";
+import { readFileSync } from "node:fs";
+
+// The app's version is the root package.json's (what electron-builder ships
+// and the auto-updater compares). renderer/package.json has its own version
+// that release bumps don't touch, so the header badge must not read it.
+const APP_VERSION = JSON.parse(readFileSync(path.resolve(__dirname, "../package.json"), "utf8")).version;
 
 const TEXT_EDITOR_STUB = path.resolve(__dirname, "src/stubs/empty.js");
 const TEXT_EDITOR_RE = /\/components\/TextEditor(\/extensions\/(image|suggestion))?$/;
@@ -39,6 +45,9 @@ export default defineConfig(({ command }) => ({
   // must be relative, not absolute, or they resolve against the filesystem
   // root instead of the dist folder.
   base: "./",
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+  },
   plugins: [
     vue(),
     Icons({ compiler: "vue3" }),
