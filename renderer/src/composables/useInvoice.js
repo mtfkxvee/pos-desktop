@@ -724,19 +724,24 @@ export function useInvoice() {
 
 			// If offline calculation yielded free_qty, explicitly separate it for the backend
 			if (item.free_qty && item.free_qty > 0) {
+				// ERPNext's free-row shape: the list price stays on the row, rate 0,
+				// 100% off. discount_amount is the LINE total, like every row this
+				// function sends; the server turns it into the per-unit value
+				// ERPNext stores (its GL posts discount_amount × qty).
+				const freeUnitPrice = roundCurrency(item.price_list_rate || item.rate || 0)
 				formattedItems.push({
 					item_code: item.item_code,
 					item_name: item.item_name,
 					qty: item.free_qty,
 					rate: 0, // Free items have 0 rate
-					price_list_rate: 0,
+					price_list_rate: freeUnitPrice,
 					uom: item.uom,
 					warehouse: item.warehouse,
 					batch_no: item.batch_no,
 					serial_no: item.serial_no,
 					conversion_factor: item.conversion_factor || 1,
 					discount_percentage: 100, // Important for backend validation
-					discount_amount: roundCurrency(computeBackendRate(item) * item.free_qty),
+					discount_amount: roundCurrency(freeUnitPrice * item.free_qty),
 					is_free_item: 1, // Crucial flag for ERPNext
 					pricing_rules: stringifyPricingRules(item.pricing_rules),
 				})
