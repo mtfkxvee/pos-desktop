@@ -175,7 +175,7 @@ async function pullItems(posProfile, { full = false } = {}) {
       data: JSON.stringify(item),
     })
   );
-  const pruned = fetched.isFull ? pruneMissingItems(db, rows) : 0;
+  const pruned = fetched.isFull ? pruneMissing(db, "items", "item_code", rows) : 0;
   if (pruned) invalidateSearch("items");
   else if (rows.length) refreshSearch("items", rows.map((r) => r.item_code));
 
@@ -183,36 +183,34 @@ async function pullItems(posProfile, { full = false } = {}) {
   return { count: rows.length, full: fetched.isFull, pruned };
 }
 
-// A full pull is the complete catalog, so any local item_code it no longer
-// contains was renamed, deleted or moved out of the profile in ERP. Upserting
-// alone left those rows behind forever: an item renamed 37584 → 8991004150759
-// kept its old row, barcode 37584 included, so a scan still found the old
-// code and every invoice with it was rejected with "Item 37584 not found".
-// Skipped when the reply looks truncated rather than complete.
-function pruneMissingItems(db, rows) {
+// A full pull is the complete list, so any local row it no longer contains
+// was renamed, deleted or moved out of the profile in ERP. Upserting alone
+// left those rows behind forever: an item renamed 37584 → 8991004150759 kept
+// its old row, barcode 37584 included, so a scan still found the old code
+// and every invoice with it was rejected with "Item 37584 not found" (a
+// renamed customer fails the same way). `keepLocal` lists rows that exist
+// only on this device or are newer than the reply. Skipped when the reply
+// looks truncated rather than complete.
+function pruneMissing(db, table, keyCol, rows, keepLocal = []) {
   if (!rows.length) return 0;
-  const keep = new Set(rows.map((r) => r.item_code));
-  const stale = db
-    .prepare("SELECT item_code FROM items")
-    .all()
-    .map((r) => r.item_code)
-    .filter((code) => !keep.has(code));
+  const keep = new Set([...rows.map((r) => r[keyCol]), ...keepLocal]);
+  const all = db.prepare(`SELECT ${keyCol} k FROM ${table}`).all().map((r) => r.k);
+  const stale = all.filter((key) => !keep.has(key));
   if (!stale.length) return 0;
-  const total = db.prepare("SELECT COUNT(*) c FROM items").get().c;
-  if (stale.length > total / 2) {
-    console.warn(`[sync] items: full pull would remove ${stale.length}/${total} rows, skipping prune`);
+  if (stale.length > all.length / 2) {
+    console.warn(`[sync] ${table}: full pull would remove ${stale.length}/${all.length} rows, skipping prune`);
     return 0;
   }
-  const del = db.prepare("DELETE FROM items WHERE item_code = ?");
+  const del = db.prepare(`DELETE FROM ${table} WHERE ${keyCol} = ?`);
   db.exec("BEGIN");
   try {
-    for (const code of stale) del.run(code);
+    for (const key of stale) del.run(key);
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
     throw err;
   }
-  console.log(`[sync] items: removed ${stale.length} no longer in ERP (e.g. ${stale.slice(0, 5).join(", ")})`);
+  console.log(`[sync] ${table}: removed ${stale.length} no longer in ERP (e.g. ${stale.slice(0, 5).join(", ")})`);
   return stale.length;
 }
 
@@ -274,11 +272,22 @@ async function pullCustomers(posProfile, { full = false } = {}) {
          ) FROM customer_queue WHERE status = 'pending'
        )`
   ).run();
-  if (purged.changes) invalidateSearch("customers");
+  // Offline-created customers (OFL-CUST-*, handled just above) and ones
+  // pushed while this pull was in flight aren't in the reply yet.
+  const pruned = fetched.isFull
+    ? pruneMissing(db, "customers", "name", rows, [
+        ...db.prepare("SELECT name FROM customers WHERE name LIKE 'OFL-CUST-%'").all().map((r) => r.name),
+        ...db
+          .prepare("SELECT customer_name FROM customer_queue WHERE status = 'synced' AND customer_name IS NOT NULL")
+          .all()
+          .map((r) => r.customer_name),
+      ])
+    : 0;
+  if (purged.changes || pruned) invalidateSearch("customers");
   else if (rows.length) refreshSearch("customers", rows.map((r) => r.name));
 
   saveSyncState("customers", posProfile, fetched);
-  return { count: rows.length, full: fetched.isFull };
+  return { count: rows.length, full: fetched.isFull, pruned };
 }
 
 // --- Full-refetch pulls (endpoints with no modified_after support) --------
