@@ -3,7 +3,8 @@ const net = require("net");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execFile } = require("child_process");
+const readline = require("readline");
+const { execFile, spawn } = require("child_process");
 
 /**
  * ESC/POS thermal receipt printing — replaces the old app's browser
@@ -15,8 +16,9 @@ const { execFile } = require("child_process");
  * dispatched based on `printerInterface`:
  *   - "tcp://<ip>:<port>"   — network printer, sent over a plain TCP socket.
  *   - "printer:<Name>"      — Windows printer (USB or shared), sent via the
- *     RAW print spooler (main/print-raw.ps1, Win32 WritePrinter through
- *     PowerShell's Add-Type/P-Invoke).
+ *     RAW print spooler (Win32 WritePrinter through PowerShell's
+ *     Add-Type/P-Invoke): a long-lived main/print-worker.ps1, with
+ *     main/print-raw.ps1 as a one-shot fallback.
  *
  * Why not node-thermal-printer's own "printer:" interface + the `printer`
  * npm package? That package (v0.4.0, last touched years ago) doesn't
@@ -80,8 +82,164 @@ async function sendOverNetwork(buffer, host, port) {
   });
 }
 
+// Where RawPrinterHelper.dll is compiled to and cached. In userData, not
+// %TEMP%: Windows' own cleanup (Storage Sense, Disk Cleanup) empties %TEMP%,
+// and every receipt after that paid for a fresh compile.
+function printCacheDir() {
+  try {
+    const { app } = require("electron");
+    if (app?.getPath) return path.join(app.getPath("userData"), "print-cache");
+  } catch {
+    // Not running inside Electron (plain node) — fall through.
+  }
+  return path.join(os.tmpdir(), "nursapos-print");
+}
+
+// --- Long-lived printer process (main/print-worker.ps1) ---------------------
+//
+// Spawning powershell.exe for every receipt cost ~2-2.5s on outlet PCs and
+// up to ~37s for the first receipt after boot (the "POS Slow Checkout
+// Stage: print" Error Log rows). One process now stays up for the whole
+// session, ~60-75 MB of RAM, and a receipt is one line written to its stdin.
+const WORKER_START_TIMEOUT_MS = 60 * 1000;
+const WORKER_JOB_TIMEOUT_MS = 30 * 1000;
+// After the process fails to start, use the one-shot script for a while
+// instead of paying for another failed start on every receipt.
+const WORKER_RETRY_AFTER_MS = 10 * 60 * 1000;
+
+let worker = null;
+let workerFailedAt = 0;
+let workerJobSeq = 0;
+
+function stopWorker(w) {
+  if (worker === w) worker = null;
+  try {
+    w.proc.kill();
+  } catch {
+    // already gone
+  }
+}
+
+function startWorker() {
+  if (worker) return worker;
+  if (Date.now() - workerFailedAt < WORKER_RETRY_AFTER_MS) return null;
+
+  const cacheDir = printCacheDir();
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const proc = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath("print-worker.ps1"), "-CacheDir", cacheDir, "-ParentPid", String(process.pid)],
+    { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
+  );
+  const w = { proc, pending: new Map(), ready: null };
+  worker = w;
+
+  let stderr = "";
+  proc.stderr.on("data", (d) => {
+    stderr = (stderr + d).slice(-2000);
+  });
+  // Writes after the process died surface as an 'exit' below instead.
+  proc.stdin.on("error", () => {});
+
+  w.ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Proses printer tidak siap (timeout)")), WORKER_START_TIMEOUT_MS);
+    readline.createInterface({ input: proc.stdout }).on("line", (line) => {
+      const [id, status, message] = line.split("\t");
+      if (id === "READY") {
+        clearTimeout(timer);
+        resolve();
+        return;
+      }
+      if (id === "FATAL") {
+        clearTimeout(timer);
+        reject(new Error(status || "Proses printer gagal start"));
+        return;
+      }
+      const job = w.pending.get(id);
+      if (!job) return;
+      w.pending.delete(id);
+      if (status === "OK") job.resolve();
+      else job.reject(new Error(message || "Print gagal"));
+    });
+    proc.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    proc.on("exit", (code) => {
+      clearTimeout(timer);
+      if (worker === w) worker = null;
+      const reason = stderr.trim() || `exit code ${code}`;
+      reject(new Error(`Proses printer berhenti: ${reason}`));
+      for (const job of w.pending.values()) {
+        job.reject(new Error(`Proses printer berhenti saat mencetak (${reason}). Silakan cetak ulang.`));
+      }
+      w.pending.clear();
+    });
+  });
+  w.ready.catch((err) => {
+    console.warn(`[printer] worker unavailable, using one-shot printing: ${err.message}`);
+    workerFailedAt = Date.now();
+    stopWorker(w);
+  });
+  return w;
+}
+
+// The process also exits on its own when its stdin closes; this just makes
+// sure it doesn't outlive the app by even a moment (e.g. during an update).
+process.on("exit", () => {
+  if (worker) stopWorker(worker);
+});
+
+// Resolves true once printed. Resolves false when the worker couldn't take
+// the job at all (nothing was sent), so the caller can fall back. Rejects
+// when the job reached the printer process and failed there: falling back
+// then could print the receipt twice.
+async function printViaWorker(buffer, printerName) {
+  const w = startWorker();
+  if (!w) return false;
+  try {
+    await w.ready;
+  } catch {
+    return false;
+  }
+  if (worker !== w) return false;
+
+  return new Promise((resolve, reject) => {
+    const id = String(++workerJobSeq);
+    const timer = setTimeout(() => {
+      w.pending.delete(id);
+      // The process is stuck; a fresh one is started for the next receipt.
+      stopWorker(w);
+      reject(new Error("Printer tidak merespons (timeout)"));
+    }, WORKER_JOB_TIMEOUT_MS);
+    w.pending.set(id, {
+      resolve: () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
+    const name = Buffer.from(printerName, "utf8").toString("base64");
+    w.proc.stdin.write(`${id}\t${name}\t${buffer.toString("base64")}\n`);
+  });
+}
+
+// Start the printer process ahead of the first receipt, so the first sale of
+// the day doesn't wait for PowerShell and .NET to load. Only for Windows
+// printers; network and Bluetooth printers don't use it.
+function warmUpPrinter(config) {
+  if (!/^printer:.+/i.test(config?.printerInterface || "") || /^printer:auto$/i.test(config.printerInterface)) return;
+  const w = startWorker();
+  w?.ready.catch(() => {});
+}
+
 async function sendToWindowsPrinter(buffer, printerName) {
-  const tmpDir = path.join(os.tmpdir(), "nursapos-print");
+  if (await printViaWorker(buffer, printerName)) return;
+
+  const tmpDir = printCacheDir();
   fs.mkdirSync(tmpDir, { recursive: true });
   const tmpFile = path.join(tmpDir, `pos-receipt-${Date.now()}-${Math.random().toString(36).slice(2)}.bin`);
   fs.writeFileSync(tmpFile, buffer);
@@ -655,4 +813,4 @@ async function printCupLabel({ itemName, remarks, copyNum, totalCopies }, config
   return { success: true };
 }
 
-module.exports = { isPrinterReady, printReceipt, printShiftClosing, printCupLabel, num, rp };
+module.exports = { isPrinterReady, warmUpPrinter, printReceipt, printShiftClosing, printCupLabel, num, rp };

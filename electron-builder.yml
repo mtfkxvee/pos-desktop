@@ -59,7 +59,8 @@ publish:
 # node-thermal-printer, pure JS + PowerShell RAW-print, see main/printer.js)
 # — this stays as a defensive default in case a future native dep is added.
 #
-# main/*.ps1 must also be unpacked: they're invoked via execFile("powershell.exe",
+# main/*.ps1, and the RawPrinterHelper.cs they compile, must also be
+# unpacked: they're invoked via execFile("powershell.exe",
 # ["-File", ...]) — an external process that can't read files packed inside
 # app.asar (only Electron/Node's own patched fs can see into that archive).
 # Without this, printing silently breaks in every packaged build (works fine
@@ -67,6 +68,7 @@ publish:
 asarUnpack:
   - "**/*.node"
   - "main/*.ps1"
+  - "main/*.cs"
 
 win:
   target:

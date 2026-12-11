@@ -1,6 +1,6 @@
 const express = require("express");
 const { execFile } = require("child_process");
-const { isPrinterReady, printReceipt, printShiftClosing, printCupLabel } = require("../../main/printer");
+const { isPrinterReady, warmUpPrinter, printReceipt, printShiftClosing, printCupLabel } = require("../../main/printer");
 const { loadDeviceConfig, saveDeviceConfig } = require("../../main/secure-store");
 const { getDb } = require("../db/client");
 const { markCheckoutActivity } = require("../sync/activity");
@@ -155,8 +155,19 @@ router.post("/config", (req, res) => {
     baudRate: req.body.baudRate || device.baudRate,
     cashDrawer: typeof req.body.cashDrawer === "boolean" ? req.body.cashDrawer : device.cashDrawer,
   });
-  res.json({ success: true, config: printerConfig() });
+  const config = printerConfig();
+  warmUpPrinter(config);
+  res.json({ success: true, config });
 });
+
+// Called once the local server is up (server/index.js).
+router.warmUp = () => {
+  try {
+    warmUpPrinter(printerConfig());
+  } catch (err) {
+    console.warn(`[printer] warm-up skipped: ${err.message}`);
+  }
+};
 
 router.post("/receipt", async (req, res) => {
   markCheckoutActivity();

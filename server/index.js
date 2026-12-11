@@ -291,6 +291,9 @@ function startServer({ port = 8871, dbPath } = {}) {
     });
 
   return listen(port).then(async (server) => {
+    // Start the printer process now, so the first receipt of the session
+    // doesn't wait for PowerShell to load.
+    printRouter.warmUp();
     // Second "live" port, same app. Chromium allows only 6 connections per
     // host:port, and /rpc calls that pass through to the ERP hold theirs for
     // as long as the ERP takes. On a slow server a handful of those (order
