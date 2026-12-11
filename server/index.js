@@ -16,6 +16,7 @@ const { pushQueuedInvoices, getQueueStatus } = require("./sync/push");
 const { pushQueuedShifts, listOfflineShifts, useActiveShift } = require("./sync/shifts");
 const {
   pullAll,
+  localDate,
   getActivePosProfile,
   pullItems,
   pullCustomers,
@@ -24,6 +25,12 @@ const {
   pullOffers,
 } = require("./sync/pull");
 const { startScheduler } = require("./sync/scheduler");
+
+const DAILY_SYNC_KEY = "daily_full_sync_date";
+function dailyFullSyncDate(db) {
+  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(DAILY_SYNC_KEY);
+  return row ? JSON.parse(row.value) : null;
+}
 const invoicesRouter = require("./routes/invoices");
 const rpcRouter = require("./routes/rpc");
 const cacheRouter = require("./routes/cache");
@@ -169,6 +176,10 @@ function startServer({ port = 8871, dbPath } = {}) {
       paymentMethods: { count: count("payment_methods"), lastSyncedAt: latestFetchedAt("payment_methods") },
       offers: { count: count("offers"), lastSyncedAt: syncState.offers || null },
       posProfiles: { count: count("pos_profiles") },
+      // Daily start-of-day gate (POST /sync/daily): the renderer blocks
+      // selling until dailyFullSyncDate equals today.
+      today: localDate(),
+      dailyFullSyncDate: dailyFullSyncDate(db),
       invoiceQueue: getQueueStatus(),
       offlineShifts: listOfflineShifts(),
       customerQueue: {
@@ -208,6 +219,32 @@ function startServer({ port = 8871, dbPath } = {}) {
     // push's counts at the top level too — the renderer's syncAllPending
     // reads result.success/failed/errors directly.
     res.json({ online: true, ...push, pull, push });
+  });
+
+  // First open of the day: push what's queued, then pull EVERYTHING in full
+  // (items/customers included, which also drops items renamed or deleted in
+  // ERP — see pruneMissingItems) before the cashier may sell. A device whose
+  // catalog lagged behind ERP sent item codes that no longer existed, and
+  // those invoices could never sync. Only a pull without errors marks the
+  // day as done, so a failed attempt is retried on the next open.
+  app.post("/sync/daily", async (req, res) => {
+    const online = await pingServer();
+    if (!online) return res.json({ online: false });
+
+    const push = await pushQueuedInvoices({ retryFailed: true }).catch((err) => ({ error: err.message }));
+    let pull;
+    try {
+      pull = await pullAll({ full: true });
+    } catch (err) {
+      return res.json({ online: true, push, pull: { error: err.message } });
+    }
+    const today = localDate();
+    getDb()
+      .prepare(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+      )
+      .run(DAILY_SYNC_KEY, JSON.stringify(today));
+    res.json({ online: true, push, pull, dailyFullSyncDate: today });
   });
 
   // Per-category manual sync (SyncStatusDialog's individual "Sync" buttons)

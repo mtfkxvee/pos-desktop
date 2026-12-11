@@ -28,7 +28,7 @@ export const STEPS = [
 	{ key: "posProfiles", label: "Profil POS" },
 ]
 
-function isStepDone(overview, key) {
+export function isStepDone(overview, key) {
 	const entry = overview?.[key]
 	if (!entry) return false
 	// posProfiles has no lastSyncedAt of its own (see /sync/overview) — a
@@ -45,6 +45,17 @@ export async function fetchSyncOverview() {
 
 export function isFullyReady(overview) {
 	return STEPS.every((s) => isStepDone(overview, s.key))
+}
+
+// The first open of each day runs a full sync (POST /sync/daily) before the
+// cashier may sell; later opens that day skip it. Both dates come from the
+// local server so they share one clock and timezone.
+export function isSyncedToday(overview) {
+	return !!overview?.today && overview.dailyFullSyncDate === overview.today
+}
+
+export function canStartSelling(overview) {
+	return isFullyReady(overview) && isSyncedToday(overview)
 }
 
 export function useInitialSync() {
@@ -70,10 +81,10 @@ export function useInitialSync() {
 		syncing.value = true
 		error.value = ""
 		try {
-			const res = await fetch(`${BASE}/sync/run`, { method: "POST" })
+			const res = await fetch(`${BASE}/sync/daily`, { method: "POST" })
 			const data = await res.json()
 			if (data.online === false) {
-				error.value = "Tidak ada koneksi internet. Sinkronisasi pertama kali butuh koneksi internet."
+				error.value = "Tidak ada koneksi internet. Sinkronisasi awal hari ini butuh koneksi internet."
 				return false
 			}
 			if (data.pull?.error) {
@@ -81,7 +92,7 @@ export function useInitialSync() {
 				return false
 			}
 			await check()
-			return isFullyReady(overview.value)
+			return canStartSelling(overview.value)
 		} catch (err) {
 			log.error("Initial sync failed", err)
 			error.value = err.message || "Sinkronisasi gagal"

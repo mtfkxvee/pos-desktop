@@ -20,7 +20,7 @@
 				{{ __('Menyiapkan Data') }}
 			</h2>
 			<p class="text-sm text-gray-500 text-center mb-6">
-				{{ __('Mengunduh produk, pelanggan, promo, dan data lain untuk perangkat ini — sekali saja, setelahnya kasir bisa jalan tanpa menunggu ini lagi.') }}
+				{{ __('Sinkronisasi awal hari ini: memperbarui produk, harga, pelanggan, promo, dan data lain dari server. Hanya sekali per hari, saat aplikasi pertama kali dibuka.') }}
 			</p>
 
 			<div class="flex flex-col gap-2 mb-6">
@@ -56,6 +56,16 @@
 			>
 				{{ __('Coba Lagi') }}
 			</button>
+			<button
+				v-if="error && !busy && hasLocalData"
+				@click="emit('ready')"
+				class="w-full mt-2 px-6 py-3 bg-white hover:bg-gray-50 text-gray-700 font-medium border border-gray-300 rounded-xl transition-colors"
+			>
+				{{ __('Lanjut dengan Data Lama') }}
+			</button>
+			<p v-if="error && !busy && hasLocalData" class="mt-2 text-center text-xs text-gray-500">
+				{{ __('Data produk bisa belum terbaru. Sinkronisasi akan dicoba lagi saat aplikasi dibuka berikutnya.') }}
+			</p>
 			<p v-else-if="busy" class="text-center text-xs text-gray-400">
 				{{ __('Mohon tunggu, jangan tutup aplikasi...') }}
 			</p>
@@ -65,12 +75,18 @@
 
 <script setup>
 /**
- * Shown once between login and POSSale — see useInitialSync.js. App.vue
- * decides whether this even renders (skipped entirely when the local cache
- * is already fully populated, e.g. every login after the very first one).
+ * Shown between login and POSSale on the first open of each day — see
+ * useInitialSync.js. App.vue skips it entirely when today's full sync has
+ * already completed (every later open that same day).
  */
 import { computed, onMounted } from "vue"
-import { useInitialSync, STEPS, isFullyReady } from "@/composables/useInitialSync"
+import {
+	useInitialSync,
+	STEPS,
+	isFullyReady,
+	isStepDone,
+	canStartSelling,
+} from "@/composables/useInitialSync"
 
 // App.vue already did the initial check before ever mounting this component
 // (so the common case — data already downloaded from a previous login —
@@ -82,17 +98,23 @@ const { checking, syncing, overview, error, check, runSync } = useInitialSync()
 
 const busy = computed(() => checking.value || syncing.value)
 
+// Everything is pulled in one request, so until it returns there's no
+// per-step progress: on a device that synced yesterday every step would
+// already read "done" from its old timestamp. Ticks only show today's sync.
 const steps = computed(() =>
-	STEPS.map((s) => {
-		const entry = overview.value?.[s.key]
-		const done = s.key === "posProfiles" ? (entry?.count || 0) > 0 : !!entry?.lastSyncedAt
-		return { ...s, done }
-	})
+	STEPS.map((s) => ({
+		...s,
+		done: !busy.value && canStartSelling(overview.value) && isStepDone(overview.value, s.key),
+	}))
 )
+
+// Earlier data is on this device: if today's sync can't run (no internet,
+// ERP down) the cashier may still sell offline with it, as before.
+const hasLocalData = computed(() => isFullyReady(overview.value))
 
 async function start() {
 	await check()
-	if (isFullyReady(overview.value)) {
+	if (canStartSelling(overview.value)) {
 		emit("ready")
 		return
 	}

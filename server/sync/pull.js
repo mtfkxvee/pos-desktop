@@ -175,10 +175,45 @@ async function pullItems(posProfile, { full = false } = {}) {
       data: JSON.stringify(item),
     })
   );
-  if (rows.length) refreshSearch("items", rows.map((r) => r.item_code));
+  const pruned = fetched.isFull ? pruneMissingItems(db, rows) : 0;
+  if (pruned) invalidateSearch("items");
+  else if (rows.length) refreshSearch("items", rows.map((r) => r.item_code));
 
   saveSyncState("items", posProfile, fetched);
-  return { count: rows.length, full: fetched.isFull };
+  return { count: rows.length, full: fetched.isFull, pruned };
+}
+
+// A full pull is the complete catalog, so any local item_code it no longer
+// contains was renamed, deleted or moved out of the profile in ERP. Upserting
+// alone left those rows behind forever: an item renamed 37584 → 8991004150759
+// kept its old row, barcode 37584 included, so a scan still found the old
+// code and every invoice with it was rejected with "Item 37584 not found".
+// Skipped when the reply looks truncated rather than complete.
+function pruneMissingItems(db, rows) {
+  if (!rows.length) return 0;
+  const keep = new Set(rows.map((r) => r.item_code));
+  const stale = db
+    .prepare("SELECT item_code FROM items")
+    .all()
+    .map((r) => r.item_code)
+    .filter((code) => !keep.has(code));
+  if (!stale.length) return 0;
+  const total = db.prepare("SELECT COUNT(*) c FROM items").get().c;
+  if (stale.length > total / 2) {
+    console.warn(`[sync] items: full pull would remove ${stale.length}/${total} rows, skipping prune`);
+    return 0;
+  }
+  const del = db.prepare("DELETE FROM items WHERE item_code = ?");
+  db.exec("BEGIN");
+  try {
+    for (const code of stale) del.run(code);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  console.log(`[sync] items: removed ${stale.length} no longer in ERP (e.g. ${stale.slice(0, 5).join(", ")})`);
+  return stale.length;
 }
 
 async function pullCustomers(posProfile, { full = false } = {}) {
@@ -509,7 +544,7 @@ async function pullPinnedCategories(posProfile) {
  * app start and on the scheduler interval (see scheduler.js) — never
  * real-time/push, stock and master data are always "as of last sync".
  */
-async function pullAll() {
+async function pullAll({ full = false } = {}) {
   const device = loadDeviceConfig();
   if (!device?.posProfile) {
     throw new Error("Device belum ter-setup (POS Profile tidak ditemukan)");
@@ -517,8 +552,8 @@ async function pullAll() {
   const posProfile = getActivePosProfile(device);
 
   const [items, customers, taxes, paymentMethods, posProfileData, offers, pinnedItems, pinnedCategories] = await Promise.all([
-    pullItems(posProfile),
-    pullCustomers(posProfile),
+    pullItems(posProfile, { full }),
+    pullCustomers(posProfile, { full }),
     pullTaxes(posProfile),
     pullPaymentMethods(posProfile),
     pullPosProfile(posProfile),
@@ -550,6 +585,7 @@ async function pullAll() {
 
 module.exports = {
   pullAll,
+  localDate,
   getActivePosProfile,
   pullItems,
   pullCustomers,

@@ -17,22 +17,22 @@
 import { onMounted, ref } from "vue"
 import Toast from "@/components/common/Toast.vue"
 import InitialSync from "@/pages/InitialSync.vue"
-import { fetchSyncOverview, isFullyReady } from "@/composables/useInitialSync"
+import { fetchSyncOverview, canStartSelling } from "@/composables/useInitialSync"
 import { translationVersion } from "@/utils/translation"
 import { logger } from "@/utils/logger"
 
 const log = logger.create("App")
 
-// "checking" | "syncing" | "ready". Starts at "checking" so the common case
-// (data already downloaded from an earlier login) never flashes the
-// InitialSync screen — only a login on a genuinely fresh device, or one
-// where a previous sync attempt never completed, falls through to it.
+// "checking" | "syncing" | "ready". Starts at "checking" so a later open on
+// the same day never flashes the InitialSync screen — only the first open of
+// the day (or a fresh device, or a day whose sync never completed) goes
+// through a full sync first.
 const gateState = ref("checking")
 
 onMounted(async () => {
   try {
     const overview = await fetchSyncOverview()
-    gateState.value = isFullyReady(overview) ? "ready" : "syncing"
+    gateState.value = canStartSelling(overview) ? "ready" : "syncing"
   } catch (err) {
     // Local server not answering yet (rare startup race) — fail toward
     // "syncing" rather than silently dropping the cashier into a POSSale
