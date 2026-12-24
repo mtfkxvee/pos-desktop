@@ -2378,6 +2378,7 @@ async function saveCurrentTransactionOffline(paymentData, customerValue, draftId
 		loyalty_redemption_account: paymentData.loyalty_redemption_account || null,
 		loyalty_redemption_cost_center: paymentData.loyalty_redemption_cost_center || null,
 		remarks: paymentData.remarks || null,
+		custom_serving: paymentData.serving || null,
 
 		// Keep real posting time when synced — use local date (not UTC) so
 		// midnight transactions in UTC+7 don't land on yesterday's date.
@@ -2388,6 +2389,32 @@ async function saveCurrentTransactionOffline(paymentData, customerValue, draftId
 		// Custom offline invoice ID — persists to ERPNext on sync
 		name: offlineName,
 	};
+
+	// Daily queue/order number — assigned by the LOCAL server at checkout (not
+	// the ERP, which is offline-first and only numbers at sync) so it can be
+	// printed on the receipt right now. The backend keeps a client-set
+	// order_number instead of reassigning it, so this is the final number.
+	// Best-effort: a failure here must never block the sale.
+	if (posSettingsStore.enableOrderNumber) {
+		try {
+			const res = await fetch("http://127.0.0.1:8871/invoices/next-order-number", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					pos_profile: invoiceData.pos_profile,
+					posting_date: invoiceData.posting_date,
+					// Let the local server decide if this basket needs a queue
+					// number: only sales with a made-to-order (café) item get
+					// one; pure FMCG/retail baskets are skipped.
+					item_codes: preparedItems.map((i) => i.item_code),
+				}),
+			});
+			const d = await res.json().catch(() => ({}));
+			if (res.ok && d.order_number) invoiceData.order_number = d.order_number;
+		} catch (e) {
+			log.warn("Failed to assign local order number:", e);
+		}
+	}
 
 	const saveStartedAt = performance.now();
 	await offlineStore.saveInvoiceOffline(invoiceData);

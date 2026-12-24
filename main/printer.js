@@ -5,6 +5,7 @@ const os = require("os");
 const path = require("path");
 const readline = require("readline");
 const { execFile, spawn } = require("child_process");
+const { buildCupLabelTSPL } = require("./cup-label-tspl");
 
 /**
  * ESC/POS thermal receipt printing — replaces the old app's browser
@@ -440,6 +441,17 @@ function buildReceiptBuffer(invoiceData, companyAddress, config) {
 
   // ── No / Ksr+Tgl / Pel ──
   printer.drawLine();
+  // Daily queue/order number — mirrors the web "UIN FORMAT PRINT" Print Format:
+  //   {%- if doc.order_number -%}<p class="tc">No. Order: {{ doc.order_number }}</p>{%- endif -%}
+  // centered, right under the header rule and above "No :". Only printed when
+  // present: it's assigned server-side (enable_order_number) at submit/sync, so
+  // an immediate offline receipt may not carry it yet — a reprint after sync
+  // does. Still center-aligned here from the header block above.
+  if (invoiceData.order_number) {
+    printer.bold(true);
+    printer.println(`No. Order: ${invoiceData.order_number}`);
+    printer.bold(false);
+  }
   printer.alignLeft();
   printer.println(`No : ${invoiceData.name}`);
   printer.println(
@@ -776,40 +788,34 @@ async function printShiftClosing(closingData, config) {
   return { success: true };
 }
 
+// The two label sizes the cup-label template supports (matches the web POS
+// and main/cup-label-tspl.js's LABEL_SIZE_PRESETS). Anything else (e.g. a
+// stale "58mm" from an older build) falls back to 40x30.
+const LABEL_SIZES = new Set(["40x30", "60x40"]);
+
 /**
  * Cup/kitchen label printing — port of the old app's
- * C:\Users\User\pos\POS\src\utils\bluetoothPrinter.js / usbPrinter.js
- * printLabelBT/printLabelUSB, which talked to a label printer directly from
- * the browser over Web Bluetooth/WebUSB. Electron's renderer has neither
- * API, so this reuses the exact same TCP/Windows-spooler transport as
- * receipts (sendBuffer) instead of a third printing path.
+ * C:\Users\User\pos\POS\src\utils\usbPrinter.js printLabelUSB. That path
+ * spoke TSPL (TSC/Xprinter-class label printers), NOT ESC/POS: a label
+ * printer fed a blank label when handed ESC/POS text. So the label body is
+ * built as TSPL here (main/cup-label-tspl.js, generated from the web file so
+ * the logo/layout match byte-for-byte) and sent through the same
+ * TCP/Windows-spooler RAW transport as receipts (sendBuffer) — RAW print
+ * passes the TSPL bytes straight to the printer, which renders them.
  *
- * One label per call — the old app looped per-copy client-side (BT) or
- * passed a copy/total pair for a running "x of y" footer (USB); we keep
- * that same "one call per physical label" shape so the caller controls
- * pacing between labels, and fold the copy counter into the label body.
+ * `config` here is the LABEL printer's config (server/routes/print.js
+ * labelPrinterConfig), a separate physical printer from the receipt one.
+ * `config.paperSize` carries the label size ("40x30"/"60x40"), not a receipt
+ * paper width.
+ *
+ * One label per call — the old app looped per-copy client-side and passed a
+ * copy/total pair for a running "x of y" footer; we keep that same "one call
+ * per physical label" shape so the caller controls pacing between labels.
  */
 async function printCupLabel({ itemName, remarks, copyNum, totalCopies }, config) {
-  const printer = buildPrinter(config.paperSize);
-
-  printer.alignCenter();
-  printer.bold(true);
-  printer.setTextSize(1, 1);
-  printer.println(String(itemName || "").trim());
-  printer.bold(false);
-  printer.setTextNormal();
-  if (remarks) {
-    printer.println(String(remarks).trim());
-  }
-  if (totalCopies > 1) {
-    printer.println(`${copyNum}/${totalCopies}`);
-  }
-  printer.println(
-    new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
-  );
-  printer.cut();
-
-  await sendBuffer(printer.getBuffer(), config);
+  const labelSize = LABEL_SIZES.has(config.paperSize) ? config.paperSize : "40x30";
+  const buffer = buildCupLabelTSPL(itemName, remarks, copyNum || 1, totalCopies || 1, labelSize);
+  await sendBuffer(buffer, config);
   return { success: true };
 }
 

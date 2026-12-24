@@ -548,6 +548,17 @@ async function pullPinnedCategories(posProfile) {
   return { count: (groups || []).length };
 }
 
+// Item Groups whose items are "made to order" (café drinks/meals) — the group
+// or an ancestor has custom_needs_preparation checked. GLOBAL (the Item Group
+// tree isn't per-profile), cached under one key. The local /invoices/
+// next-order-number route reads it to decide whether a sale needs a queue
+// number (only made-to-order sales do; pure-FMCG baskets get none).
+async function pullPreparationGroups() {
+  const groups = await callMethod("pos_next.api.order_tracking.get_preparation_item_groups", {});
+  setSettingValue("preparation_item_groups", groups || []);
+  return { count: (groups || []).length };
+}
+
 /**
  * Run one full pull cycle for the device's configured POS Profile. Called at
  * app start and on the scheduler interval (see scheduler.js) — never
@@ -560,7 +571,7 @@ async function pullAll({ full = false } = {}) {
   }
   const posProfile = getActivePosProfile(device);
 
-  const [items, customers, taxes, paymentMethods, posProfileData, offers, pinnedItems, pinnedCategories] = await Promise.all([
+  const [items, customers, taxes, paymentMethods, posProfileData, offers, pinnedItems, pinnedCategories, preparationGroups] = await Promise.all([
     pullItems(posProfile, { full }),
     pullCustomers(posProfile, { full }),
     pullTaxes(posProfile),
@@ -569,6 +580,7 @@ async function pullAll({ full = false } = {}) {
     pullOffers(posProfile).catch((err) => ({ error: err.message })),
     pullPinnedItems(posProfile).catch((err) => ({ error: err.message })),
     pullPinnedCategories(posProfile).catch((err) => ({ error: err.message })),
+    pullPreparationGroups().catch((err) => ({ error: err.message })),
   ]);
 
   // Depends on pos_profiles already being cached above (reads the
@@ -587,6 +599,7 @@ async function pullAll({ full = false } = {}) {
     offers,
     pinnedItems,
     pinnedCategories,
+    preparationGroups,
     printFormat,
     companyAddress,
   };
@@ -607,4 +620,5 @@ module.exports = {
   pullCompanyAddress,
   pullPinnedItems,
   pullPinnedCategories,
+  pullPreparationGroups,
 };

@@ -139,4 +139,83 @@ router.post("/queue/:id/retry", (req, res) => {
   res.json({ success: true });
 });
 
+// Daily POS queue/order number, assigned LOCALLY at checkout so pos-desktop
+// can print it on the receipt before the invoice ever reaches the server
+// (offline-first — the server would otherwise only assign it at sync time).
+// The counter is per POS Profile and resets when the posting_date changes,
+// mirroring pos_next.api.invoices.submit_invoice's own SQL counter; the
+// backend was changed to NOT overwrite an order_number the client already set,
+// so this number is the one that sticks. Atomic within this single-process
+// server (node:sqlite is synchronous) — safe for the one terminal per outlet
+// this feature targets. Stored in the settings KV table under
+// order_number_counter:<profile> as {date, last}.
+function nextOrderNumber(posProfile, postingDate) {
+  const db = getDb();
+  const key = `order_number_counter:${posProfile}`;
+  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key);
+  let state = null;
+  try {
+    state = row ? JSON.parse(row.value) : null;
+  } catch {
+    state = null;
+  }
+  const next = state && state.date === postingDate ? (Number(state.last) || 0) + 1 : 1;
+  db.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ).run(key, JSON.stringify({ date: postingDate, last: next }));
+  return String(next).padStart(3, "0");
+}
+
+// Cached flat set of Item Group names that count as "made-to-order" (a café
+// item that has to be prepared), resolved server-side from the
+// custom_needs_preparation flag plus its nested-set descendants and stored by
+// the sync pull under settings key `preparation_item_groups`. Empty set means
+// the backend hasn't synced the list yet (or nothing is flagged) — in that
+// case we fall back to assigning a number so the feature degrades to its old
+// "every sale gets a queue number" behaviour instead of silently giving none.
+function preparationGroupSet() {
+  const row = getDb().prepare("SELECT value FROM settings WHERE key = ?").get("preparation_item_groups");
+  if (!row) return null;
+  try {
+    const arr = JSON.parse(row.value);
+    return Array.isArray(arr) ? new Set(arr) : null;
+  } catch {
+    return null;
+  }
+}
+
+// True if at least one of the given item codes belongs to a preparation group.
+function basketNeedsPreparation(itemCodes) {
+  const prepSet = preparationGroupSet();
+  // No synced list yet -> can't discriminate, treat as needing a number.
+  if (!prepSet || prepSet.size === 0) return true;
+  const codes = (itemCodes || []).filter(Boolean);
+  if (codes.length === 0) return true;
+  const db = getDb();
+  const stmt = db.prepare("SELECT item_group FROM items WHERE item_code = ?");
+  for (const code of codes) {
+    const row = stmt.get(code);
+    if (row && row.item_group && prepSet.has(row.item_group)) return true;
+  }
+  return false;
+}
+
+router.post("/next-order-number", (req, res) => {
+  const posProfile = req.body?.pos_profile;
+  const postingDate = req.body?.posting_date;
+  const itemCodes = req.body?.item_codes;
+  if (!posProfile || !postingDate) {
+    return res.status(400).json({ error: "pos_profile dan posting_date wajib diisi" });
+  }
+  try {
+    if (!basketNeedsPreparation(itemCodes)) {
+      // Pure FMCG/retail basket — no café item to make, so no queue number.
+      return res.json({ order_number: null, skipped: true });
+    }
+    res.json({ order_number: nextOrderNumber(posProfile, postingDate) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;

@@ -395,7 +395,7 @@
 												:description="__('Item hasil scan hanya ditampilkan di katalog, tidak langsung masuk keranjang. Berlaku langsung di perangkat ini (tanpa Simpan).')"
 											/>
 											<p class="text-xs text-gray-400 -mt-1">
-												{{ __('Cup label & struk kini dicetak lewat printer yang sama (lihat Pengaturan Printer) - tidak ada lagi jalur Bluetooth/USB terpisah seperti versi web lama.') }}
+												{{ __('Cup label bisa pakai printer terpisah dari struk - atur di Pengaturan Printer > tab "Printer Cup Label". Kalau tidak diatur, label ikut dicetak di printer struk.') }}
 											</p>
 										</div>
 									</div>

@@ -1041,6 +1041,18 @@
 						</button>
 					</div>
 
+					<!-- Serving type (Take Away / Dine In) -->
+					<div v-if="settingsStore.enableServing" class="mt-1.5">
+						<select
+							v-model="serving"
+							class="w-full px-3 py-1.5 text-xs border border-gray-200 rounded-lg bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-blue-400"
+						>
+							<option value="">{{ __('— Serving —') }}</option>
+							<option value="Take Away">{{ __('Take Away') }}</option>
+							<option value="Dine In">{{ __('Dine In') }}</option>
+						</select>
+					</div>
+
 					<!-- Remarks Toggle + Field -->
 					<div class="mt-1.5">
 						<button
@@ -1329,6 +1341,8 @@ const isSalesOrder = computed(() => props.targetDoctype === "Sales Order")
 // Remarks state
 const remarks = ref("")
 const showRemarks = ref(false)
+// Serving type (Take Away / Dine In) — only used when settingsStore.enableServing.
+const serving = ref("Dine In")
 
 // Column refs for height matching
 const rightColumnRef = ref(null)
@@ -2246,6 +2260,7 @@ watch(show, (newVal) => {
 		// Reset remarks
 		remarks.value = ""
 		showRemarks.value = false
+		serving.value = "Dine In"
 
 		// Debug logging
 		log.debug("[PaymentDialog] Dialog opened with props:", {
@@ -2534,6 +2549,8 @@ function addCreditAccountPayment() {
 		is_credit_sale: true, // Mark as credit sale
 		paid_amount: 0,
 		outstanding_amount: props.grandTotal,
+		remarks: remarks.value || null,
+		serving: settingsStore.enableServing ? (serving.value || null) : null,
 	}
 
 	log.debug(
@@ -2659,6 +2676,7 @@ async function completePayment() {
 			: null,
 		// Remarks
 		remarks: remarks.value || null,
+		serving: settingsStore.enableServing ? (serving.value || null) : null,
 	}
 
 	log.debug("[PaymentDialog] Emitting payment-completed:", paymentData)

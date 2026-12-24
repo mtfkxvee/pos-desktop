@@ -114,10 +114,39 @@ function printerConfig() {
   };
 }
 
+// Cup-label printer config — a SECOND physical ESC/POS printer, separate from
+// the receipt printer. When no dedicated label printer has been configured,
+// it falls back to the receipt printer so existing one-printer outlets keep
+// printing labels exactly as before. Never kicks the cash drawer (labels
+// aren't a sale), and carries its own paper width/baud so a 58mm sticker
+// printer and an 80mm receipt printer can coexist.
+function labelPrinterConfig() {
+  const device = loadDeviceConfig() || {};
+  return {
+    printerInterface: device.labelPrinterInterface || device.printerInterface || "printer:auto",
+    paperSize: device.labelPaperSize || device.paperSize || "58mm",
+    baudRate: device.labelBaudRate || device.baudRate || 9600,
+    cashDrawer: false,
+  };
+}
+
 router.get("/status", async (req, res) => {
   const ready = await isPrinterReady(printerConfig());
   res.json({ ready, config: printerConfig() });
 });
+
+// Raw device config for the settings UI: both the receipt printer (flat, for
+// back-compat) and the label printer's own raw fields (null when it still
+// falls back to the receipt printer).
+function printerConfigForUI() {
+  const device = loadDeviceConfig() || {};
+  return {
+    ...printerConfig(),
+    labelPrinterInterface: device.labelPrinterInterface || "",
+    labelPaperSize: device.labelPaperSize || "40x30",
+    labelBaudRate: device.labelBaudRate || 9600,
+  };
+}
 
 // Windows printers (for a dropdown) — network printers aren't discoverable
 // this way, the UI just takes a free-text IP:port for those.
@@ -142,28 +171,38 @@ router.get("/com-ports", async (req, res) => {
 });
 
 router.get("/config", (req, res) => {
-  res.json(printerConfig());
+  res.json(printerConfigForUI());
 });
 
 router.post("/config", (req, res) => {
   const device = loadDeviceConfig();
   if (!device) return res.status(400).json({ error: "Device belum ter-setup" });
+  // An empty string for the label printer is meaningful: it clears the
+  // dedicated label printer so it falls back to the receipt printer. Only an
+  // undefined field (the key absent from the request) leaves the stored value
+  // untouched.
+  const pick = (next, prev) => (next === undefined ? prev : next);
   saveDeviceConfig({
     ...device,
     printerInterface: req.body.printerInterface || device.printerInterface,
     paperSize: req.body.paperSize || device.paperSize,
     baudRate: req.body.baudRate || device.baudRate,
     cashDrawer: typeof req.body.cashDrawer === "boolean" ? req.body.cashDrawer : device.cashDrawer,
+    labelPrinterInterface: pick(req.body.labelPrinterInterface, device.labelPrinterInterface),
+    labelPaperSize: req.body.labelPaperSize || device.labelPaperSize,
+    labelBaudRate: req.body.labelBaudRate || device.labelBaudRate,
   });
   const config = printerConfig();
   warmUpPrinter(config);
-  res.json({ success: true, config });
+  warmUpPrinter(labelPrinterConfig());
+  res.json({ success: true, config: printerConfigForUI() });
 });
 
 // Called once the local server is up (server/index.js).
 router.warmUp = () => {
   try {
     warmUpPrinter(printerConfig());
+    warmUpPrinter(labelPrinterConfig());
   } catch (err) {
     console.warn(`[printer] warm-up skipped: ${err.message}`);
   }
@@ -195,7 +234,7 @@ router.post("/shift-closing", async (req, res) => {
 
 router.post("/cup-label", async (req, res) => {
   try {
-    const result = await printCupLabel(req.body || {}, printerConfig());
+    const result = await printCupLabel(req.body || {}, labelPrinterConfig());
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
