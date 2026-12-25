@@ -38,6 +38,7 @@ const stockRouter = require("./routes/stock");
 const customersRouter = require("./routes/customers");
 const dbGenericRouter = require("./routes/db-generic");
 const printRouter = require("./routes/print");
+const poleDisplayRouter = require("./routes/pole-display");
 
 function startServer({ port = 8871, dbPath } = {}) {
   const resolvedDbPath = dbPath || path.join(__dirname, "..", ".data", "pos-desktop.sqlite3");
@@ -143,6 +144,7 @@ function startServer({ port = 8871, dbPath } = {}) {
   app.use("/customers", customersRouter);
   app.use("/db", dbGenericRouter);
   app.use("/print", printRouter);
+  app.use("/pole-display", poleDisplayRouter);
 
   // Online/offline indicator + pending-sync count, for the UI status badge.
   app.get("/sync/status", async (req, res) => {
@@ -294,6 +296,9 @@ function startServer({ port = 8871, dbPath } = {}) {
     // Start the printer process now, so the first receipt of the session
     // doesn't wait for PowerShell to load.
     printRouter.warmUp();
+    // Open the pole display's COM port now too, so the first item added to
+    // the cart updates it without waiting for PowerShell + the port to open.
+    poleDisplayRouter.warmUp();
     // Second "live" port, same app. Chromium allows only 6 connections per
     // host:port, and /rpc calls that pass through to the ERP hold theirs for
     // as long as the ERP takes. On a slow server a handful of those (order

@@ -1100,6 +1100,7 @@ import {
 	roundCurrency,
 } from "@/utils/currency"
 import { getPaymentIcon } from "@/utils/payment"
+import { showTotal as poleShowTotal, showChange as poleShowChange } from "@/utils/poleDisplay"
 import { offlineWorker } from "@/utils/offline/workerClient"
 import { logger } from "@/utils/logger"
 import { Dialog, createResource } from "frappe-ui"
@@ -1942,6 +1943,21 @@ const changeAmount = computed(() => {
 		roundCurrency(props.grandTotal)
 	return change > 0 ? roundCurrency(change) : 0
 })
+
+// Mirror the payment screen onto the customer's pole display: the grand total
+// while the cashier takes payment, switching to the change due as soon as the
+// amount tendered exceeds it. Best-effort — poleDisplay no-ops when no display
+// is configured. When the dialog closes, POSSale's watcher restores the cart
+// view / idle text, so nothing to undo here.
+watch(
+	[() => props.modelValue, () => props.grandTotal, changeAmount],
+	([isOpen, total, change]) => {
+		if (!isOpen) return
+		if (change > 0) poleShowChange(change)
+		else poleShowTotal(total)
+	},
+	{ immediate: true },
+)
 
 // ===========================================
 // Write-Off Logic

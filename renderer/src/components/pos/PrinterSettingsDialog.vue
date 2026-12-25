@@ -29,6 +29,13 @@
 					>
 						{{ __('Printer Cup Label') }}
 					</button>
+					<button
+						@click="tab = 'pole'"
+						:class="['flex-1 px-3 py-2 rounded-lg text-sm font-semibold transition-colors',
+							tab === 'pole' ? 'bg-green-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200']"
+					>
+						{{ __('Pole Display') }}
+					</button>
 				</div>
 
 				<!-- ─────────── RECEIPT PRINTER ─────────── -->
@@ -206,6 +213,63 @@
 					</template>
 				</div>
 
+				<!-- ─────────── POLE DISPLAY (customer display) ─────────── -->
+				<div v-show="tab === 'pole'" class="space-y-5">
+					<p class="text-xs text-gray-500">
+						{{ __('Layar pelanggan (pole display) 2 baris yang menampilkan item, total & kembalian. Tersambung lewat kabel serial / USB-to-serial (muncul sebagai COM port).') }}
+					</p>
+
+					<!-- Enable toggle -->
+					<label class="flex items-start gap-3 cursor-pointer">
+						<input v-model="pole.enabled" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-gray-300 text-green-600" />
+						<span>
+							<span class="block text-sm font-medium text-gray-700">{{ __('Aktifkan pole display') }}</span>
+							<span class="block text-xs text-gray-500">{{ __('Kalau dimatikan, layar pelanggan tidak digunakan sama sekali.') }}</span>
+						</span>
+					</label>
+
+					<template v-if="pole.enabled">
+						<!-- COM port -->
+						<div>
+							<label class="block text-sm font-medium text-gray-700 mb-2">{{ __('Pilih COM Port') }}</label>
+							<select v-model="pole.selectedComPort" :disabled="loadingComPorts" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm disabled:bg-gray-50 disabled:text-gray-400">
+								<option value="" disabled>
+									{{ loadingComPorts ? __('Memuat daftar port...') : __('-- Pilih COM port --') }}
+								</option>
+								<option v-for="p in comPorts" :key="p.port" :value="p.port">{{ p.label }}</option>
+							</select>
+							<button @click="loadComPorts" class="mt-2 text-xs text-green-600 hover:underline inline-flex items-center gap-1">
+								<span v-if="loadingComPorts" class="animate-spin rounded-full h-3 w-3 border-b-2 border-green-600"></span>
+								{{ __('Muat ulang daftar port') }}
+							</button>
+							<p v-if="!comPorts.length && !loadingComPorts" class="mt-2 text-xs text-amber-600">
+								{{ __('Tidak ada COM port terdeteksi. Colok pole display-nya dulu, lalu muat ulang di sini.') }}
+							</p>
+						</div>
+
+						<!-- Baud rate & columns -->
+						<div class="flex gap-3">
+							<div class="flex-1">
+								<label class="block text-sm font-medium text-gray-700 mb-2">{{ __('Baud Rate') }}</label>
+								<input v-model="pole.baudRate" type="text" placeholder="9600" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm" />
+							</div>
+							<div class="w-28">
+								<label class="block text-sm font-medium text-gray-700 mb-2">{{ __('Kolom') }}</label>
+								<input v-model="pole.columns" type="text" placeholder="20" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm" />
+							</div>
+						</div>
+						<p class="-mt-2 text-xs text-gray-500">{{ __('Mayoritas pole display 9600 baud, 20 kolom × 2 baris. Cek manual kalau tampilan acak.') }}</p>
+
+						<!-- Idle text -->
+						<div>
+							<label class="block text-sm font-medium text-gray-700 mb-2">{{ __('Teks Saat Kosong (idle)') }}</label>
+							<input v-model="pole.idleLine1" type="text" :maxlength="Number(pole.columns) || 20" placeholder="SELAMAT DATANG" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm mb-2" />
+							<input v-model="pole.idleLine2" type="text" :maxlength="Number(pole.columns) || 20" placeholder="Nama Toko Anda" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm" />
+							<p class="mt-1 text-xs text-gray-500">{{ __('Ditampilkan saat tidak ada transaksi. Maksimal sesuai jumlah kolom per baris.') }}</p>
+						</div>
+					</template>
+				</div>
+
 				<div v-if="message" :class="['text-sm rounded-lg px-3 py-2', messageIsError ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700']">
 					{{ message }}
 				</div>
@@ -213,7 +277,8 @@
 
 			<div class="flex items-center justify-end gap-2 px-6 py-4 border-t border-gray-100 bg-gray-50">
 				<Button v-if="tab === 'receipt'" variant="outline" :loading="testing" @click="testPrint">{{ __('Test Print Struk') }}</Button>
-				<Button v-else variant="outline" :loading="testingLabel" @click="testLabel">{{ __('Test Print Label') }}</Button>
+				<Button v-else-if="tab === 'label'" variant="outline" :loading="testingLabel" @click="testLabel">{{ __('Test Print Label') }}</Button>
+				<Button v-else variant="outline" :loading="testingPole" @click="testPole">{{ __('Test Pole Display') }}</Button>
 				<Button variant="solid" theme="blue" :loading="saving" @click="save">{{ __('Simpan') }}</Button>
 			</div>
 		</div>
@@ -235,6 +300,7 @@ const loadingComPorts = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const testingLabel = ref(false)
+const testingPole = ref(false)
 const message = ref("")
 const messageIsError = ref(false)
 
@@ -265,6 +331,17 @@ const lbl = reactive({
 	selectedComPort: "",
 	baudRate: "9600",
 	paperSize: "40x30",
+})
+
+// Pole/customer display form state. Serial-only (COM port). Saved to its own
+// endpoint (/pole-display/config), not the printer config.
+const pole = reactive({
+	enabled: false,
+	selectedComPort: "",
+	baudRate: "9600",
+	columns: "20",
+	idleLine1: "",
+	idleLine2: "",
 })
 
 function connBtn(active, color = "blue") {
@@ -392,10 +469,17 @@ async function save() {
 		messageIsError.value = true
 		return
 	}
+	if (pole.enabled && !pole.selectedComPort) {
+		tab.value = "pole"
+		message.value = __("Pilih COM port pole display dulu (atau matikan pole display).")
+		messageIsError.value = true
+		return
+	}
 	saving.value = true
 	message.value = ""
 	try {
 		await postConfig()
+		await postPoleConfig()
 		message.value = __("Tersimpan.")
 		messageIsError.value = false
 	} catch (err) {
@@ -477,9 +561,74 @@ async function testLabel() {
 	}
 }
 
+async function loadPoleConfig() {
+	try {
+		const res = await fetch(`${BASE}/pole-display/config`)
+		const config = await res.json()
+		pole.enabled = config.enabled === true
+		pole.selectedComPort = config.port || ""
+		pole.baudRate = String(config.baudRate || 9600)
+		pole.columns = String(config.columns || 20)
+		pole.idleLine1 = config.idleLine1 || ""
+		pole.idleLine2 = config.idleLine2 || ""
+	} catch (err) {
+		message.value = __("Gagal memuat konfigurasi pole display: {0}", [err.message])
+		messageIsError.value = true
+	}
+}
+
+async function postPoleConfig() {
+	const res = await fetch(`${BASE}/pole-display/config`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({
+			enabled: pole.enabled,
+			port: pole.selectedComPort,
+			baudRate: Number(pole.baudRate) || 9600,
+			columns: Number(pole.columns) || 20,
+			idleLine1: pole.idleLine1,
+			idleLine2: pole.idleLine2,
+		}),
+	})
+	const data = await res.json()
+	if (!res.ok) throw new Error(data.error || "Gagal menyimpan pole display")
+	return data
+}
+
+async function testPole() {
+	if (!pole.selectedComPort) {
+		message.value = __("Pilih COM port pole display dulu.")
+		messageIsError.value = true
+		return
+	}
+	testingPole.value = true
+	message.value = ""
+	try {
+		const res = await fetch(`${BASE}/pole-display/test`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				port: pole.selectedComPort,
+				baudRate: Number(pole.baudRate) || 9600,
+				columns: Number(pole.columns) || 20,
+			}),
+		})
+		const data = await res.json()
+		if (!res.ok) throw new Error(data.error || "Test pole display gagal")
+		message.value = __("Teks tes terkirim ke pole display. Cek layarnya.")
+		messageIsError.value = false
+	} catch (err) {
+		message.value = err.message
+		messageIsError.value = true
+	} finally {
+		testingPole.value = false
+	}
+}
+
 onMounted(() => {
 	// Independent — run in parallel, neither blocks the form from rendering.
 	loadConfig()
+	loadPoleConfig()
 	loadWindowsPrinters()
 	loadComPorts()
 })

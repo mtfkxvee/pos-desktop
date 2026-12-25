@@ -1175,6 +1175,7 @@ import { offlineState } from "@/utils/offline/offlineState";
 import { cacheInvoiceHistory, getCachedInvoiceHistory } from "@/utils/offline/sync";
 import { generateOfflineInvoiceId } from "@/utils/offline/invoiceId";
 import { printInvoiceByName, printInvoiceCustom } from "@/utils/printInvoice";
+import { refreshPoleConfig, showItem as poleShowItem, showIdle as poleShowIdle } from "@/utils/poleDisplay";
 import { reportStage } from "@/utils/checkoutTiming";
 import { findItemsWithoutName, formatItemsWithoutNameError } from "@/utils/invoice";
 import { usePrintFormat } from "@/composables/usePrintFormat";
@@ -1212,6 +1213,44 @@ const customerSearchStore = useCustomerSearchStore();
 const offersStore = usePOSOffersStore();
 // Note: settingsStore is an alias to posSettingsStore (same Pinia store singleton)
 const settingsStore = posSettingsStore;
+
+// ── Customer pole display ──────────────────────────────────────────────────
+// Mirror the cart onto a serial customer-facing display when one is configured
+// (Pengaturan Printer → Pole Display). Every call is best-effort and no-ops
+// when no display is attached, so this never affects checkout. The payment
+// screen (total/change) is driven from PaymentDialog.vue; here we show the
+// item just rung up, and the idle text when the cart is empty.
+// `quantity × price_list_rate` — the same per-line gross the receipt prints.
+function poleLineTotal(item) {
+	const qty = item?.quantity ?? item?.qty ?? 0;
+	const rate = item?.price_list_rate ?? item?.rate ?? 0;
+	return Math.trunc(qty * rate);
+}
+// Show the current cart on the customer display: the most recently added line
+// (it sits at the end of the cart) so the customer sees the price of what was
+// just scanned/tapped, or the idle text when the cart is empty.
+function refreshPoleFromCart() {
+	// While the payment dialog is open it owns the display (total/change).
+	if (uiStore.showPaymentDialog) return;
+	const items = cartStore.invoiceItems;
+	if (!items || items.length === 0) {
+		poleShowIdle();
+		return;
+	}
+	const last = items[items.length - 1];
+	poleShowItem(last.item_name || last.item_code, poleLineTotal(last));
+}
+// Show idle/the restored cart once the display config is known at startup.
+refreshPoleConfig().then(refreshPoleFromCart);
+watch(() => cartStore.invoiceItems, refreshPoleFromCart, { deep: true });
+// The payment dialog closing without completing (cashier cancelled) leaves the
+// cart unchanged, so the item watcher won't re-fire — restore the view here.
+watch(
+	() => uiStore.showPaymentDialog,
+	(open) => {
+		if (!open) refreshPoleFromCart();
+	},
+);
 
 // Print Format Composable
 const { printFormat, showFormatDialog, setPrintFormat, promptForFormat, getEffectiveFormat, getPaperSize } = usePrintFormat();
