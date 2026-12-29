@@ -13,6 +13,10 @@ const IN_PROGRESS_WAIT_MS = 2000;
 // see C:\Users\User\pos\POS\src\utils\offline\sync.js for the original logic.
 const DUPLICATE_ERROR_PATTERNS = ["DUPLICATE_OFFLINE_INVOICE", "already been synced"];
 const SYNC_IN_PROGRESS_PATTERNS = ["SYNC_IN_PROGRESS", "currently being processed"];
+// submit_invoice rejects an invoice whose POS shift was already closed on the
+// server ("Shift POS ... sudah ditutup"). The ERP speaks Indonesian here, so
+// match that phrase first, with English fallbacks in case the locale changes.
+const CLOSED_SHIFT_ERROR_PATTERNS = ["sudah ditutup", "has been closed", "is closed", "already closed"];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -90,7 +94,52 @@ function lockToPaidTotal(payload) {
   if (!payload.data.ui_grand_total) payload.data.ui_grand_total = paidTotal;
 }
 
-async function syncInvoiceToServer(row, retryCount = 0) {
+// A queued invoice can end up pointing at a POS shift that was already closed
+// on the server before the invoice reached it: the shift was closed (and
+// reconciled) while the sale sat in the offline queue — typically across a
+// shift handover, where the cashier closes up, a new shift is opened, and only
+// then does the stuck sale try to sync. submit_invoice rejects it forever with
+// "Shift POS ... sudah ditutup", and no retry ever helps because a closed shift
+// never reopens. The sale still has to land somewhere, so — exactly like
+// useActiveShift does for OFFLINE shifts — we move it onto whichever shift is
+// currently open on the server and let it sync there. Returns the new shift
+// name on success, or null when there's nothing open to move it to (or it is
+// already on the open shift), in which case the caller leaves it to fail.
+async function repointToOpenShift(row, payload) {
+  const current = payload.invoice?.posa_pos_opening_shift;
+  if (!current) return null;
+
+  let active;
+  try {
+    active = await callMethod("pos_next.api.shifts.check_opening_shift", {});
+  } catch {
+    return null;
+  }
+  const activeName = active?.pos_opening_shift?.name;
+  // Nothing open (e.g. end of day, everything closed), or already on it — in
+  // either case moving it can't help, so don't, and don't loop.
+  if (!activeName || activeName === current) return null;
+
+  payload.invoice.posa_pos_opening_shift = activeName;
+  // Persist so the move sticks even if the follow-up submit fails for some
+  // other reason, and so the retry (which re-parses row.payload) sees it.
+  row.payload = JSON.stringify(payload);
+  getDb()
+    .prepare("UPDATE invoice_queue SET payload=?, updated_at=? WHERE id=?")
+    .run(row.payload, new Date().toISOString(), row.id);
+
+  // Leave an audit trail: the sale's cash now reconciles under `activeName`,
+  // not the closed shift it was originally rung up on.
+  callMethod("pos_next.api.utilities.log_client_error", {
+    title: "Offline Invoice Shift Repointed",
+    message: `Invoice ${row.offline_id} moved from closed shift ${current} to open shift ${activeName} so it could sync.`,
+    context: JSON.stringify({ offline_id: row.offline_id, from_shift: current, to_shift: activeName }),
+  }).catch(() => {});
+
+  return activeName;
+}
+
+async function syncInvoiceToServer(row, { inProgressRetries = 0, shiftRepointed = false } = {}) {
   const syncStatus = await checkOfflineIdSynced(row.offline_id);
   if (syncStatus.synced) {
     markInvoiceSynced(row, syncStatus.sales_invoice);
@@ -120,9 +169,20 @@ async function syncInvoiceToServer(row, retryCount = 0) {
       return { status: "skipped" };
     }
 
-    if (matchesAny(message, SYNC_IN_PROGRESS_PATTERNS) && retryCount < MAX_IN_PROGRESS_RETRIES) {
+    if (matchesAny(message, SYNC_IN_PROGRESS_PATTERNS) && inProgressRetries < MAX_IN_PROGRESS_RETRIES) {
       await sleep(IN_PROGRESS_WAIT_MS);
-      return syncInvoiceToServer(row, retryCount + 1);
+      return syncInvoiceToServer(row, { inProgressRetries: inProgressRetries + 1, shiftRepointed });
+    }
+
+    // Invoice stuck on a shift that was closed before it synced: move it onto
+    // the currently-open shift and try once more. Guarded by shiftRepointed so
+    // a second closed-shift rejection (nothing open, or still rejected) falls
+    // through to the normal failure path instead of looping.
+    if (!shiftRepointed && matchesAny(message, CLOSED_SHIFT_ERROR_PATTERNS)) {
+      const moved = await repointToOpenShift(row, payload);
+      if (moved) {
+        return syncInvoiceToServer(row, { inProgressRetries, shiftRepointed: true });
+      }
     }
 
     throw err;
