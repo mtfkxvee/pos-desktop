@@ -19,7 +19,9 @@ const LABEL_SIZE_PRESETS = {
 	},
 	"40x30": {
 		sizeMM: "40 mm,30 mm", LW: 320, LH: 240, mb: 8,
-		item: { font: "3", mx: 1, my: 1, w: 16, h: 24 },
+		// font "2" at 1x1 (12x20) — small enough that long menu names still fit
+		// (26 chars/line, 2 lines) without clipping on a 30 mm label.
+		item: { font: "2", mx: 1, my: 1, w: 12, h: 20 },
 	},
 }
 
