@@ -5,9 +5,22 @@
 // by re-running the generator if the web label layout/logo changes.
 /* eslint-disable */
 
+// Per-size layout. The 60x40 numbers reproduce the original (logo + big font "2"
+// at 2x2 = 24x40 dots). The 40x30 label is physically much smaller, so reusing
+// that big font overflowed and the printer clipped the bottom (remarks /
+// timestamp) — this preset drops the item name to font "3" at 1x1 (16x24) and
+// keeps more bottom margin so everything fits inside 30 mm.
+//   item/rem/time: { font, mx, my } TSPL built-in font id + x/y multipliers.
+//   mb = top+bottom breathing room (dots).
 const LABEL_SIZE_PRESETS = {
-	"60x40": { sizeMM: "60 mm,40 mm", LW: 480, LH: 320 },
-	"40x30": { sizeMM: "40 mm,30 mm", LW: 320, LH: 240 },
+	"60x40": {
+		sizeMM: "60 mm,40 mm", LW: 480, LH: 320, mb: 10,
+		item: { font: "2", mx: 2, my: 2, w: 24, h: 40 },
+	},
+	"40x30": {
+		sizeMM: "40 mm,30 mm", LW: 320, LH: 240, mb: 8,
+		item: { font: "3", mx: 1, my: 1, w: 16, h: 24 },
+	},
 }
 
 const LOGO_W = 100
@@ -86,18 +99,20 @@ function _buildLabelData(itemName, remarks, copyNum = 0, totalCopies = 0, labelS
 	const timestamp = `${dd}/${mo}/${yy} ${hh}:${mm}`
 	const safe = (s) => String(s || "").replace(/"/g, "'").replace(/[\r\n]/g, " ").trim()
 
-	const { sizeMM, LW, LH } = LABEL_SIZE_PRESETS[labelSize] ?? LABEL_SIZE_PRESETS["60x40"]
+	const preset = LABEL_SIZE_PRESETS[labelSize] ?? LABEL_SIZE_PRESETS["60x40"]
+	const { sizeMM, LW, LH, mb, item } = preset
 	const M = 3
-	const MB = LH === 240 ? 13 : 10
+	const MB = mb
 	const FW2 = 12
 	const cx = (w) => M + Math.max(0, Math.floor((LW - 2 * M - w) / 2))
 
 	const hasRemarks = !!remarks?.trim()
 
-	// Product name: font "2" xMult=2, yMult=2 → 24px wide × 40px tall
-	const itemCharW = FW2 * 2
-	const itemH = 40
-	const maxPerLine = Math.floor(LW / itemCharW)  // 20 chars per line
+	// Product name font/size comes from the preset so a small 40x30 label uses a
+	// smaller font than a roomy 60x40 one.
+	const itemCharW = item.w
+	const itemH = item.h
+	const maxPerLine = Math.floor(LW / itemCharW)
 
 	// Word-wrap into max 2 lines
 	const rawItem = safe(itemName)
@@ -141,7 +156,7 @@ function _buildLabelData(itemName, remarks, copyNum = 0, totalCopies = 0, labelS
 
 	const postCmds = []
 	itemLines.forEach((line, i) => {
-		postCmds.push(`TEXT ${cx(line.length * itemCharW)},${blockTop + i * (itemH + lineGap)},"2",0,2,2,"${line}"`)
+		postCmds.push(`TEXT ${cx(line.length * itemCharW)},${blockTop + i * (itemH + lineGap)},"${item.font}",0,${item.mx},${item.my},"${line}"`)
 	})
 	if (hasRemarks) {
 		const rem = safe(remarks).substring(0, 40)
