@@ -115,8 +115,46 @@ router.post("/queue", (req, res) => {
   res.json({ success: true, offline_id: offlineId });
 });
 
-router.delete("/queue/:id", (req, res) => {
-  getDb().prepare("DELETE FROM invoice_queue WHERE id = ?").run(req.params.id);
+// Deleting a not-yet-synced invoice (edit reloads it to the cart, or a plain
+// delete) is a skim risk: the sale isn't on the server yet, so a cashier could
+// shrink/erase it before it's ever recorded. The desktop now requires an outlet
+// leader's WhatsApp approval first (see POSSale.vue + LeaderApprovalDialog); this
+// endpoint enforces it server-side too so a direct call can't bypass the UI. The
+// approval doc is "consumed" here (one approval = one action, anti-replay).
+const APPROVAL_CONSUME_METHOD =
+  "custom_reports.custom_reports.doctype.pos_offline_edit_approval.pos_offline_edit_approval.consume";
+
+router.delete("/queue/:id", async (req, res) => {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM invoice_queue WHERE id = ?").get(req.params.id);
+  if (!row) return res.json({ success: true }); // already gone — nothing to do
+
+  // A synced row (should be rare in this table) carries no skim risk and needs
+  // no approval. Anything still pending/failed must be approved by the leader.
+  if (row.status !== "synced") {
+    const approvalName = req.query.approval;
+    const action = req.query.action === "Edit" ? "Edit" : "Delete";
+    if (!approvalName) {
+      return res.status(403).json({
+        error:
+          "Persetujuan leader outlet diperlukan untuk mengubah/menghapus transaksi yang belum tersinkron.",
+      });
+    }
+    try {
+      // Fails closed: offline (no network) or a mismatched/used/expired approval
+      // all throw here, and the row is kept. Matches offline_id+action on the
+      // server side so an approval for one transaction can't delete another.
+      await callMethod(APPROVAL_CONSUME_METHOD, {
+        name: approvalName,
+        offline_id: row.offline_id,
+        action,
+      });
+    } catch (err) {
+      return res.status(403).json({ error: err.message || "Persetujuan tidak valid." });
+    }
+  }
+
+  db.prepare("DELETE FROM invoice_queue WHERE id = ?").run(req.params.id);
   res.json({ success: true });
 });
 

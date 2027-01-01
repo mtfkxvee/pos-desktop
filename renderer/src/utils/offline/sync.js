@@ -37,7 +37,7 @@ export async function checkOfflineIdSynced(offlineId) {
 export const saveOfflineInvoice = (data) => offlineWorker.saveOfflineInvoice(data);
 export const getOfflineInvoices = () => offlineWorker.getOfflineInvoices();
 export const getOfflineInvoiceCount = () => offlineWorker.getOfflineInvoiceCount();
-export const deleteOfflineInvoice = (id) => offlineWorker.deleteOfflineInvoice(id);
+export const deleteOfflineInvoice = (id, opts) => offlineWorker.deleteOfflineInvoice(id, opts);
 export const retryOfflineInvoice = (id) => offlineWorker.retryOfflineInvoice(id);
 export const syncOfflineInvoices = () => offlineWorker.syncOfflineInvoices();
 

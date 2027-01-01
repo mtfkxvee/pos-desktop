@@ -659,6 +659,19 @@
 				@refresh="offlineStore.loadPendingInvoices"
 			/>
 
+			<!-- Persetujuan leader outlet (via WhatsApp) sebelum edit/hapus transaksi
+			     offline yang belum tersinkron. Menutup celah: kasir bisa mengubah/
+			     menghapus penjualan sebelum tercatat. Offline = diblokir. -->
+			<LeaderApprovalDialog
+				v-model="showLeaderApprovalDialog"
+				:invoice="approvalCtx.invoice"
+				:action="approvalCtx.action"
+				:pos-profile="shiftStore.profileName"
+				:currency="shiftStore.profileCurrency"
+				@approved="onLeaderApproved"
+				@closed="onLeaderApprovalClosed"
+			/>
+
 			<!-- Create/Edit Customer Dialog -->
 			<CreateCustomerDialog
 				v-model="uiStore.showCreateCustomerDialog"
@@ -1148,6 +1161,7 @@ import ItemsSelector from "@/components/sale/ItemsSelector.vue";
 import OrderMonitor from "@/components/sale/OrderMonitor.vue";
 import OffersDialog from "@/components/sale/OffersDialog.vue";
 import OfflineInvoicesDialog from "@/components/sale/OfflineInvoicesDialog.vue";
+import LeaderApprovalDialog from "@/components/sale/LeaderApprovalDialog.vue";
 import PaymentDialog from "@/components/sale/PaymentDialog.vue";
 import DiscountAuthDialog from "@/components/sale/DiscountAuthDialog.vue";
 import CupLabelDialog from "@/components/sale/CupLabelDialog.vue";
@@ -2334,7 +2348,15 @@ async function handleDeleteFailedInvoice() {
 	uiStore.clearError();
 
 	try {
-		await offlineStore.deleteOfflineInvoice(invoiceId);
+		// Same leader-approval gate as the Offline Invoices dialog: a failed
+		// invoice is still an unsynced sale, so deleting it needs approval too.
+		const invoice = offlineStore.pendingInvoicesList.find((i) => i.id === invoiceId);
+		const approvalName = await requestLeaderApproval(invoice, "Delete");
+		if (!approvalName) return;
+		await offlineStore.deleteOfflineInvoice(invoiceId, {
+			approvalName,
+			action: "Delete",
+		});
 	} catch (error) {
 		// Error is handled in the store
 	}
@@ -3238,8 +3260,53 @@ function handleOpenOfflineInvoicesFromSync() {
 	offlineStore.loadPendingInvoices();
 }
 
+// --- Persetujuan leader outlet untuk edit/hapus transaksi offline ----------
+// Celah yang ditutup: transaksi di antrian offline (belum sampai server) dulu
+// bisa langsung diedit/dihapus kasir tanpa pengawasan. Sekarang wajib disetujui
+// leader outlet lewat link WhatsApp (resolusi leader + kirim WA di backend).
+// Offline diblokir total karena link WA hanya bisa dikirim/diklik saat online.
+const showLeaderApprovalDialog = ref(false);
+const approvalCtx = ref({ invoice: null, action: "Delete", resolve: null });
+
+function requestLeaderApproval(invoice, action) {
+	if (offlineStore.isOffline) {
+		showWarning(
+			__("Sedang offline. Edit/hapus transaksi yang belum tersinkron butuh koneksi internet dan persetujuan leader outlet.")
+		);
+		return Promise.resolve(null);
+	}
+	if (!invoice) return Promise.resolve(null);
+	return new Promise((resolve) => {
+		approvalCtx.value = { invoice, action, resolve };
+		showLeaderApprovalDialog.value = true;
+	});
+}
+
+function onLeaderApproved(approvalName) {
+	const ctx = approvalCtx.value;
+	approvalCtx.value = { invoice: null, action: "Delete", resolve: null };
+	if (ctx.resolve) ctx.resolve(approvalName);
+}
+
+function onLeaderApprovalClosed() {
+	const ctx = approvalCtx.value;
+	approvalCtx.value = { invoice: null, action: "Delete", resolve: null };
+	if (ctx.resolve) ctx.resolve(null);
+}
+
 async function handleEditOfflineInvoice(invoice) {
 	try {
+		// Minta izin leader dulu; kalau ditolak/dibatalkan, jangan sentuh keranjang.
+		const approvalName = await requestLeaderApproval(invoice, "Edit");
+		if (!approvalName) return;
+
+		// Hapus baris antrian (server memverifikasi + "consume" persetujuan) SEBELUM
+		// memuat ke keranjang, supaya kalau verifikasi gagal kita berhenti bersih.
+		await offlineStore.deleteOfflineInvoice(invoice.id, {
+			approvalName,
+			action: "Edit",
+		});
+
 		cartStore.clearCart();
 
 		const invoiceData = invoice.data;
@@ -3277,17 +3344,25 @@ async function handleEditOfflineInvoice(invoice) {
 		// Initialize cart hash for the loaded cart so watchers work correctly
 		previousCartHash = computeCartHash();
 
-		await offlineStore.deleteOfflineInvoice(invoice.id);
+		// Baris antrian sudah dihapus di awal (setelah persetujuan) — tidak
+		// dihapus lagi di sini.
 
 		showSuccess(__("Invoice loaded to cart for editing"));
 	} catch (error) {
 		log.error("Error editing offline invoice:", error);
+		showError(error.message || __("Gagal mengedit invoice offline"));
 	}
 }
 
 async function handleDeleteOfflineInvoice(invoiceId) {
 	try {
-		await offlineStore.deleteOfflineInvoice(invoiceId);
+		const invoice = offlineStore.pendingInvoicesList.find((i) => i.id === invoiceId);
+		const approvalName = await requestLeaderApproval(invoice, "Delete");
+		if (!approvalName) return;
+		await offlineStore.deleteOfflineInvoice(invoiceId, {
+			approvalName,
+			action: "Delete",
+		});
 	} catch (error) {
 		log.error("Error deleting offline invoice:", error);
 	}

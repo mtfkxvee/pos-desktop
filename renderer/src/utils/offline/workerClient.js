@@ -177,8 +177,15 @@ export const offlineWorker = {
   async getOfflineInvoices() {
     return getJSON("/invoices/queue");
   },
-  async deleteOfflineInvoice(id) {
-    await del(`/invoices/queue/${id}`);
+  async deleteOfflineInvoice(id, opts = {}) {
+    // opts.approvalName + opts.action: persetujuan leader untuk menghapus/mengedit
+    // transaksi yang belum tersinkron (diverifikasi server, lihat
+    // server/routes/invoices.js). Tanpa ini, server menolak baris non-synced.
+    const qs = new URLSearchParams();
+    if (opts.approvalName) qs.set("approval", opts.approvalName);
+    if (opts.action) qs.set("action", opts.action);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    await del(`/invoices/queue/${id}${suffix}`);
     return true;
   },
   async retryOfflineInvoice(id) {

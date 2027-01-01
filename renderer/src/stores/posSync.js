@@ -168,8 +168,8 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 	 * Delete a pending invoice by ID
 	 * @param {string} id - Invoice ID to delete
 	 */
-	async function deletePending(id) {
-		await deleteOfflineInvoiceUtil(id)
+	async function deletePending(id, opts) {
+		await deleteOfflineInvoiceUtil(id, opts)
 		await updatePendingCount()
 	}
 
@@ -229,9 +229,9 @@ export const usePOSSyncStore = defineStore("posSync", () => {
 	 * Delete an offline invoice by ID with user feedback
 	 * @param {string} invoiceId - Invoice ID to delete
 	 */
-	async function deleteOfflineInvoice(invoiceId) {
+	async function deleteOfflineInvoice(invoiceId, opts) {
 		try {
-			await deletePending(invoiceId)
+			await deletePending(invoiceId, opts)
 			await loadPendingInvoices()
 			showSuccess(__("Offline invoice deleted successfully"))
 		} catch (error) {
